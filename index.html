@@ -1,0 +1,1726 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Browser RPG</title>
+  <style>
+    :root {
+      --bg: #0f1220;
+      --panel: #171a2b;
+      --accent: #6ee7ff;
+      --accent2: #b3ff8f;
+      --danger: #ff6b6b;
+      --muted: #9aa3b2;
+      --text: #e6e9ef;
+      --tile: 18px;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; background: var(--bg); color: var(--text); font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, 'Helvetica Neue', Arial, 'Noto Sans', 'Liberation Sans', sans-serif; }
+    .wrap { display: grid; grid-template-columns: 1fr 360px; gap: 12px; height: 100%; padding: 12px; }
+    .board { position: relative; border-radius: 16px; overflow: hidden; background: #0a0d18; box-shadow: 0 10px 30px rgba(0,0,0,.35), inset 0 0 0 1px rgba(255,255,255,.05); }
+    canvas { display: block; width: 100%; height: 100%; image-rendering: pixelated; }
+    .sidebar { display: grid; grid-template-rows: auto auto auto 1fr auto; gap: 12px; }
+    .card { background: var(--panel); border-radius: 16px; padding: 12px; box-shadow: 0 8px 24px rgba(0,0,0,.35), inset 0 0 0 1px rgba(255,255,255,.05); }
+    .row { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+    .stat { background: #0e1222; border-radius: 12px; padding: 8px; text-align: center; font-size: 12px; }
+    .stat b { display: block; font-size: 16px; margin-top: 4px; color: var(--accent2); }
+    .buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+    button { background: #11162a; color: var(--text); border: 1px solid rgba(255,255,255,.08); padding: 10px 12px; border-radius: 12px; cursor: pointer; transition: transform .05s ease, background .2s; font-weight: 600; }
+    button:hover { background: #121a34; }
+    button:active { transform: translateY(1px); }
+    .btn-accent { background: linear-gradient(135deg, #1a2d4a, #13203a); border-color: rgba(110,231,255,.35); }
+    .btn-danger { background: #2a0f14; border-color: rgba(255,107,107,.35); }
+    .inv { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+    .slot { background: #0e1426; border: 1px dashed rgba(255,255,255,.1); height: 48px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 12px; position: relative; }
+    .slot .qty { position: absolute; right: 6px; bottom: 4px; font-size: 11px; color: var(--muted); }
+    .equip { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 8px; }
+    .log { height: 180px; overflow: auto; font-size: 13px; padding-right: 4px; }
+    .log p { margin: 6px 0; color: #cfd6e6; }
+    .log b { color: var(--accent); }
+    .log .bad { color: var(--danger); }
+    .flex { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .title { font-weight: 800; letter-spacing: .3px; font-size: 14px; text-transform: uppercase; color: #c7d2fe; }
+
+    /* Modal */
+    .modal { position: absolute; inset: 0; background: rgba(6,8,16,.75); display: none; align-items: center; justify-content: center; backdrop-filter: blur(2px); }
+    .modal.show { display: flex; }
+    .dialog { width: min(580px, 92vw); background: var(--panel); border-radius: 16px; padding: 14px; box-shadow: 0 10px 30px rgba(0,0,0,.5), inset 0 0 0 1px rgba(255,255,255,.06); }
+    .dialog h3 { margin: 4px 0 8px; }
+    .combat-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .bar { height: 10px; border-radius: 8px; background: #0e1222; overflow: hidden; }
+    .bar > i { display: block; height: 100%; background: linear-gradient(90deg, #47ff9c, #6ee7ff); }
+
+    /* Tooltip */
+    .tip { position: absolute; background: #0b1020; border: 1px solid rgba(255,255,255,.1); padding: 8px 10px; border-radius: 10px; font-size: 12px; pointer-events: none; transform: translate(-50%, -120%); white-space: nowrap; display: none; }
+
+    /* Footer */
+    .footer { font-size: 12px; color: var(--muted); text-align: center; }
+  </style>
+</head>
+<script>
+/* =========================
+   RPG ADDON: Biomes + Dungeons + Crafting (drop-in)
+   Paste AFTER your existing script, before </body>.
+   ========================= */
+
+// ---------- Biomes ----------
+const BIOME = { PLAINS:'plains', DESERT:'desert', FOREST:'forest', HILLS:'hills', MOUNTAIN:'mountain', WATER:'water', TOWN:'town' };
+
+World.prototype.biomeAt = function(x, y){
+  const t = this.get(x,y);
+  if (t===TILE.WATER) return BIOME.WATER;
+  if (t===TILE.SAND) return BIOME.DESERT;
+  if (t===TILE.FOREST) return BIOME.FOREST;
+  if (t===TILE.HILL) return BIOME.HILLS;
+  if (t===TILE.MOUNTAIN) return BIOME.MOUNTAIN;
+  if (t===TILE.TOWN) return BIOME.TOWN;
+  return BIOME.PLAINS;
+};
+
+// Enemy defs per-biome (keeps your existing ones; adds a few themed)
+const EXTRA_ENEMIES = {
+  Scorpion: { kind:'Scorpion', base:{ hp:16, atk:6, def:2, spd:4, xp:9 }, color:'#ffd166' },
+  Vulture:  { kind:'Vulture',  base:{ hp:14, atk:4, def:2, spd:6, xp:9 }, color:'#d9e76c' },
+  Treant:   { kind:'Treant',   base:{ hp:26, atk:6, def:4, spd:2, xp:16 }, color:'#7ccf8a' },
+  Orc:      { kind:'Orc',      base:{ hp:24, atk:7, def:3, spd:3, xp:15 }, color:'#9bc27a' },
+  Harpy:    { kind:'Harpy',    base:{ hp:18, atk:5, def:3, spd:6, xp:14 }, color:'#c0b1ff' },
+  Boss:     { kind:'Dungeon Boss', base:{ hp:50, atk:10, def:6, spd:3, xp:60 }, color:'#ff6b6b' },
+};
+
+const BIOME_ENEMIES = {
+  [BIOME.DESERT]:  ['Scorpion','Vulture','Bandit'],
+  [BIOME.FOREST]:  ['Wolf','Treant','Bandit'],
+  [BIOME.HILLS]:   ['Orc','Bandit','Golem'],
+  [BIOME.MOUNTAIN]:['Golem','Harpy','Bandit'],
+  [BIOME.PLAINS]:  ['Slime','Wolf','Bandit'],
+};
+
+function enemyDefByName(name){
+  const base = (ENEMY_DEFS||[]).find(d=>d.kind===name) || EXTRA_ENEMIES[name];
+  return base || ENEMY_DEFS[0];
+}
+
+function scaleEnemy(def, scaleMul){
+  const d = JSON.parse(JSON.stringify(def));
+  d.base = Object.assign({},def.base);
+  d.base.hp = Math.round(d.base.hp * scaleMul);
+  d.base.atk = Math.round(d.base.atk * scaleMul);
+  d.base.def = Math.round(d.base.def * (1 + 0.1*(scaleMul-1)));
+  d.base.spd = Math.max(1, d.base.spd);
+  return d;
+}
+
+function zoneFromXY(x,y){ return 1 + ((x>>5)+(y>>5))>>1; }
+function enemyScaleSimple(zone, lvl){ return (1 + 0.12*(zone-1)) * (1 + 0.07*(lvl-1)); }
+
+// Patch: biome-aware enemy population
+(function(){
+  const oldPopulate = Game.prototype.populateEnemies;
+  Game.prototype.populateEnemies = function(){
+    this.entities.length = 0;
+    const count = 90;
+    for(let i=0;i<count;i++){
+      const x=rnd(0,this.world.w-1), y=rnd(0,this.world.h-1);
+      if(!this.world.passable(this.world.get(x,y))) continue;
+      const biome = this.world.biomeAt(x,y);
+      const pool = BIOME_ENEMIES[biome] || BIOME_ENEMIES[BIOME.PLAINS];
+      const pick = pool[rnd(0,pool.length-1)];
+      const def  = enemyDefByName(pick);
+      const scale = enemyScaleSimple(zoneFromXY(x,y), this.player.level);
+      const eDef = scaleEnemy(def, scale);
+      const e = new Enemy(x,y,eDef);
+      e.color = eDef.color;
+      this.entities.push(e);
+    }
+  };
+})();
+
+// ---------- Biome-specific loot ----------
+function makeMaterial(name, stat){
+  return { id:uid(), type:'material', name, mat:{stat} };
+}
+function makeGem(name, bonuses){
+  return { id:uid(), type:'gem', name, bonuses, gem:true };
+}
+
+function biomeLoot(biome, zone){
+  // Baseline from your existing loot
+  const core = [
+    ['Potion', 0.28],
+    ['Hi-Potion', 0.10 + zone*0.01],
+    ['Sword', 0.11 + zone*0.02],
+    ['Armor', 0.11 + zone*0.02],
+    ['Axe', 0.07 + zone*0.01],
+    ['Ring', 0.07 + zone*0.01],
+    ['Trinket', 0.06 + zone*0.005],
+  ];
+  // Biome materials (for crafting)
+  const mats = {
+    [BIOME.DESERT]:  makeMaterial('Desert Quartz','atk'),
+    [BIOME.FOREST]:  makeMaterial('Forest Resin','def'),
+    [BIOME.HILLS]:   makeMaterial('Hill Amber','spd'),
+    [BIOME.MOUNTAIN]:makeMaterial('Mountain Shard','def'),
+    [BIOME.PLAINS]:  makeMaterial('Plain Crystal','atk'),
+  };
+  if (mats[biome]) core.push([mats[biome], 0.22]); // material drop chance
+
+  // Roll
+  const r = Math.random(); let acc=0;
+  for(const [entry,p] of core){ acc+=p; if(r<acc){
+      if (typeof entry === 'string') return makeItem(entry);
+      return entry; // material object
+  } }
+  return makeItem('Potion');
+}
+
+// Patch: chests + combat loot use biome-aware loot
+(function(){
+  const oldChest = Game.prototype.openChest;
+  Game.prototype.openChest = function(x,y){
+    const key = `${x},${y}`; this.opened = this.opened || new Set();
+    if(this.opened.has(key)){ this.addLog('Chest is empty.'); return; }
+    this.opened.add(key);
+    const biome = this.world.biomeAt(x,y);
+    const item = biomeLoot(biome, zoneFromXY(x,y));
+    if(item.type==='consumable'){
+      const existing = this.player.inventory.find(i=>i.name===item.name && i.type==='consumable');
+      if(existing) existing.qty += item.qty; else this.player.inventory.push(item);
+    } else {
+      this.player.inventory.push(item);
+    }
+    const gold = rnd(2, 6 + zoneFromXY(x,y)*2); this.player.gold += gold;
+    this.addLog(`You opened a chest and found <b>${item.name}</b> and ${gold}g.`);
+    this.updateQuests({type:'open'});
+    this.renderInv();
+  };
+
+  const oldWin = Game.prototype.winCombat;
+  Game.prototype.winCombat = function(){
+    const e=this.combat.enemy; e.dead=true;
+    const gold=rnd(3,7+zoneFromXY(e.x,e.y)*2); this.player.gold+=gold;
+    const xp = (ENEMY_DEFS.find(d=>d.kind===e.kind)?.base.xp) || 6; this.player.xp += xp; this.checkLevelUp();
+    if(chance(0.65)){
+      const item = biomeLoot(this.world.biomeAt(e.x,e.y), zoneFromXY(e.x,e.y));
+      if(item.type==='consumable'){
+        const ex=this.player.inventory.find(i=>i.name===item.name && i.type==='consumable'); if(ex) ex.qty+=item.qty; else this.player.inventory.push(item);
+      } else this.player.inventory.push(item);
+      this.addLog(`Looted <b>${item.name}</b> (+${gold}g, +${xp}XP).`);
+    } else {
+      this.addLog(`Defeated ${e.kind} (+${gold}g, +${xp}XP).`);
+    }
+    this.updateQuests({type:'kill', kind:e.kind});
+    this.endCombat(true);
+  };
+})();
+
+// ---------- Mini-Dungeons (3–5 rooms + boss) ----------
+(function(){
+  // Mark some towns as dungeon entrances
+  function pickDungeonEntrances(world, count=6){
+    const coords=[];
+    for(let y=0;y<world.h;y++) for(let x=0;x<world.w;x++){
+      if(world.get(x,y)===TILE.TOWN) coords.push([x,y]);
+    }
+    const picks = new Set();
+    while(picks.size < Math.min(count, coords.length)){
+      const [x,y]=coords[rnd(0,coords.length-1)];
+      picks.add(`${x},${y}`);
+    }
+    return picks;
+  }
+
+  // Draw an entrance marker
+  function drawPortalOverlay(ctx, ts, vx, vy){
+    ctx.save();
+    ctx.strokeStyle = '#b590ff';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.rect(vx*ts+5, vy*ts+5, ts-10, ts-10);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // Build a small instanced dungeon room as a World
+  function makeRoom(w=36,h=24, isBoss=false){
+    const W = new World(w,h);
+    // Fill walls as mountains; floor as grass; doorway as town
+    for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+      if(x===0||y===0||x===w-1||y===h-1) W.set(x,y, TILE.MOUNTAIN);
+      else W.set(x,y, TILE.GRASS);
+    }
+    // Place a door (exit) on far edge
+    for(let x=2;x<w-2;x++) W.set(x, h-1, TILE.MOUNTAIN);
+    const doorX = (w>>1);
+    W.set(doorX, h-2, TILE.TOWN); // use TOWN as door/portal
+    // Sprinkle chests
+    const ch = isBoss ? 2 : rnd(1,2);
+    for(let i=0;i<ch;i++){
+      const cx=rnd(2,w-3), cy=rnd(2,h-5);
+      if(W.get(cx,cy)===TILE.GRASS) W.set(cx,cy, TILE.CHEST);
+    }
+    return {world:W, door:[doorX,h-2], isBoss};
+  }
+
+  function spawnRoomEnemies(game, room){
+    game.entities.length=0;
+    const fights = room.isBoss ? 1 : rnd(3,5);
+    for(let i=0;i<fights;i++){
+      const x=rnd(2,room.world.w-3), y=rnd(2,room.world.h-6);
+      if(!room.world.passable(room.world.get(x,y))) continue;
+      const biome = [BIOME.FOREST,BIOME.HILLS,BIOME.DESERT,BIOME.MOUNTAIN,BIOME.PLAINS][rnd(0,4)];
+      let kind;
+      if(room.isBoss){ kind='Boss'; }
+      else {
+        const pool = BIOME_ENEMIES[biome] || BIOME_ENEMIES[BIOME.PLAINS];
+        kind = pool[rnd(0,pool.length-1)];
+      }
+      const baseDef = enemyDefByName(kind);
+      const scale = room.isBoss ? 1.8 + 0.1*game.player.level : 1.1 + 0.07*game.player.level;
+      const eDef = scaleEnemy(baseDef, scale);
+      const e = new Enemy(x,y,eDef);
+      e.color = eDef.color;
+      game.entities.push(e);
+    }
+  }
+
+  // Patch: init addon once in update; decorate render; intercept interact & movement inside dungeon
+  const oldUpdate = Game.prototype.update;
+  const oldRender = Game.prototype.render;
+  const oldInteract = Game.prototype.interact;
+  const oldTryMove = Game.prototype.tryMove;
+
+  Game.prototype._addonInitOnce = function(){
+    if (this._addonReady) return;
+    this._addonReady = true;
+    // Mark dungeon entrances on current overworld
+    this._dungeonEntrances = pickDungeonEntrances(this.world, 6);
+    this.addLog('Several mysterious portals have appeared in towns (press E on a town tile).');
+  };
+
+  Game.prototype.update = function(dt){
+    this._addonInitOnce();
+    return oldUpdate.call(this, dt);
+  };
+
+  Game.prototype.render = function(){
+    oldRender.call(this);
+    // Entrance overlays only on overworld
+    if (!this._inDungeon){
+      const ctx=this.ctx, ts=this.tileSize;
+      const tilesX = Math.floor(this.viewW / ts), tilesY = Math.floor(this.viewH / ts);
+      for(let vy=0;vy<tilesY;vy++){
+        for(let vx=0;vx<tilesX;vx++){
+          const wx = vx + this.camX, wy = vy + this.camY;
+          if(!this.world.inb(wx,wy)) continue;
+          const key = `${wx},${wy}`;
+          if(this._dungeonEntrances && this._dungeonEntrances.has(key)) drawPortalOverlay(ctx, ts, vx, vy);
+        }
+      }
+    }
+  };
+
+  Game.prototype.interact = function(){
+    // If on a dungeon entrance in overworld
+    const key = `${this.player.x},${this.player.y}`;
+    if(!this._inDungeon && this.world.get(this.player.x, this.player.y)===TILE.TOWN && this._dungeonEntrances && this._dungeonEntrances.has(key)){
+      if (confirm('Enter the mini-dungeon?')) this.enterDungeon();
+      return;
+    }
+    // Otherwise, default behavior (combat on tile)
+    return oldInteract.call(this);
+  };
+
+  Game.prototype.tryMove = function(dx,dy){
+    const prevX=this.player.x, prevY=this.player.y;
+    const res = oldTryMove.call(this, dx, dy);
+    if(this._inDungeon){
+      // If stepped on door and room cleared -> go next / exit
+      const tile = this.world.get(this.player.x, this.player.y);
+      if(tile===TILE.TOWN){ // door tile
+        const alive = this.entities.some(e=>!e.dead);
+        if(alive){
+          this.addLog('The way is sealed until you defeat the foes...');
+          // move player back
+          this.player.x = prevX; this.player.y = prevY;
+        } else {
+          this.nextDungeonStep();
+        }
+      }
+    }
+    return res;
+  };
+
+  Game.prototype.enterDungeon = function(){
+    // Save overworld snapshot
+    this._stack = this._stack || [];
+    this._stack.push({ world:this.world, entities:this.entities, px:this.player.x, py:this.player.y, opened:this.opened });
+    this._inDungeon = true;
+    this.opened = new Set(); // fresh chest state per instance
+
+    // Build a chain of rooms
+    const rooms = rnd(3,5);
+    this._dRooms = [];
+    for(let i=0;i<rooms;i++){
+      this._dRooms.push(makeRoom(36,24,false));
+    }
+    this._dRooms.push(makeRoom(36,24,true)); // boss room at end
+    this._dIndex = 0;
+    // Enter first room
+    const room = this._dRooms[this._dIndex];
+    this.world = room.world;
+    this.entities = [];
+    this.player.x = room.world.w>>1; this.player.y = 2;
+    spawnRoomEnemies(this, room);
+    this.addLog('<b>You descend into the dungeon...</b>');
+  };
+
+  Game.prototype.nextDungeonStep = function(){
+    this._dIndex++;
+    if(this._dIndex >= this._dRooms.length){
+      // Exit dungeon
+      this.addLog('<b>Dungeon cleared!</b> A surge of power flows through you (+loot).');
+      // Boss reward: a guaranteed gem
+      const reward = makeGem('Boss Core', { atk:2, def:2 });
+      this.player.inventory.push(reward);
+      this.leaveDungeon();
+      return;
+    }
+    const room = this._dRooms[this._dIndex];
+    this.world = room.world;
+    this.entities = [];
+    this.player.x = this.world.w>>1; this.player.y = 2;
+    spawnRoomEnemies(this, room);
+    this.addLog(`<b>Room ${this._dIndex+1}/${this._dRooms.length}</b>`);
+  };
+
+  Game.prototype.leaveDungeon = function(){
+    const snap = this._stack.pop();
+    this.world = snap.world;
+    this.entities = snap.entities;
+    this.player.x = snap.px; this.player.y = snap.py;
+    this.opened = snap.opened;
+    this._inDungeon = false;
+    this.addLog('You emerge from the depths.');
+  };
+})();
+
+// ---------- Crafting & Sockets UI ----------
+(function(){
+  // Inject a Crafting card in the sidebar
+  function ensureCraftingUI(){
+    if (document.getElementById('craftCard')) return;
+    const sidebar = document.querySelector('.sidebar');
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.id = 'craftCard';
+    card.innerHTML = `
+      <div class="flex">
+        <div class="title">Crafting</div>
+        <div style="font-size:12px;color:var(--muted)">Combine 3 materials → gem</div>
+      </div>
+      <div id="craftMats" style="margin-top:6px; font-size:13px"></div>
+      <hr style="border-color:rgba(255,255,255,.08);margin:8px 0">
+      <div class="flex"><div class="title">Socket</div><div style="font-size:12px;color:var(--muted)">Max 2 sockets</div></div>
+      <div id="socketUI" style="margin-top:6px; font-size:13px"></div>
+    `;
+    sidebar.insertBefore(card, sidebar.children[2] || null);
+  }
+
+  function countMaterials(inv){
+    const map = {};
+    for(const it of inv){
+      if(it.type==='material'){
+        map[it.name] = (map[it.name]||0)+1;
+      }
+    }
+    return map;
+  }
+
+  function listGems(inv){
+    return inv.filter(it=>it.type==='gem');
+  }
+
+  function equipmentSlots(player){
+    const out=[];
+    for(const slot of ['weapon','armor','ring','trinket']){
+      const it = player.equip[slot];
+      if(it) out.push({slot, item:it});
+    }
+    return out;
+  }
+
+  function gemFromMaterialName(name){
+    if(/Quartz/i.test(name)) return makeGem('Ruby Quartz', { atk:2 });
+    if(/Resin/i.test(name))  return makeGem('Emerald Resin', { def:2 });
+    if(/Amber/i.test(name))  return makeGem('Swift Amber', { spd:1, atk:1 });
+    if(/Shard/i.test(name))  return makeGem('Aegis Shard', { def:1, atk:1 });
+    if(/Crystal/i.test(name))return makeGem('Plain Topaz', { atk:1, def:1 });
+    return makeGem('Mystic Gem', { atk:1 });
+  }
+
+  function craftOne(game, matName){
+    // consume 3
+    let need=3;
+    for(const it of [...game.player.inventory]){
+      if(need===0) break;
+      if(it.type==='material' && it.name===matName){
+        const idx = game.player.inventory.indexOf(it);
+        game.player.inventory.splice(idx,1);
+        need--;
+      }
+    }
+    const gem = gemFromMaterialName(matName);
+    game.player.inventory.push(gem);
+    game.addLog(`Crafted <b>${gem.name}</b> from ${matName}.`);
+    game.renderInv();
+  }
+
+  function ensureSockets(item){
+    if(item.sockets==null){
+      // Base sockets by type
+      const base = item.type===ITEM_TYPES.WEAPON ? 2
+                : item.type===ITEM_TYPES.ARMOR ? 1 : 1;
+      item.sockets = base;
+      item.gems = item.gems || [];
+    }
+  }
+
+  function socketGem(game, slot, gemId){
+    const it = game.player.equip[slot];
+    if(!it) { game.addLog('<span class="bad">No item in that slot.</span>'); return; }
+    ensureSockets(it);
+    it.gems = it.gems || [];
+    if(it.gems.length >= it.sockets){ game.addLog('<span class="bad">No empty sockets.</span>'); return; }
+    const gem = game.player.inventory.find(g=>g.id===gemId && g.type==='gem');
+    if(!gem){ game.addLog('<span class="bad">Gem not found.</span>'); return; }
+    // Apply bonuses permanently to item
+    it.bonuses = it.bonuses || {};
+    for(const [k,v] of Object.entries(gem.bonuses||{})){
+      it.bonuses[k] = (it.bonuses[k]||0) + v;
+    }
+    it.gems.push({ name: gem.name, bonuses: gem.bonuses });
+    // remove gem from inventory
+    game.player.inventory = game.player.inventory.filter(g=>g!==gem);
+    game.applyGear(); game.renderInv();
+    game.addLog(`Socketed <b>${gem.name}</b> into ${it.name}.`);
+  }
+
+  function renderCrafting(game){
+    ensureCraftingUI();
+    const matsDiv = document.getElementById('craftMats');
+    const map = countMaterials(game.player.inventory);
+    const entries = Object.entries(map).sort(([a],[b])=>a.localeCompare(b));
+    matsDiv.innerHTML = entries.length ? entries.map(([name, cnt])=>{
+      const can = cnt>=3;
+      return `<div class="flex" style="margin:4px 0">
+        <div>${name}: <b>${cnt}</b></div>
+        <button ${can?'':'disabled'} data-craft="${name}">Craft Gem</button>
+      </div>`;
+    }).join('') : '<em>No materials yet. Loot chests/fights in biomes or dungeons.</em>';
+    matsDiv.querySelectorAll('button[data-craft]').forEach(b=>{
+      b.onclick = ()=> craftOne(game, b.getAttribute('data-craft'));
+    });
+
+    const sockDiv = document.getElementById('socketUI');
+    const gems = listGems(game.player.inventory);
+    const equips = equipmentSlots(game.player);
+    if(!gems.length || !equips.length){
+      sockDiv.innerHTML = '<em>Need a gem and an equipped item.</em>';
+      return;
+    }
+    const gemOptions = gems.map(g=>`<option value="${g.id}">${g.name}</option>`).join('');
+    const eqOptions  = equips.map(e=>`<option value="${e.slot}">${e.slot}: ${e.item.name}</option>`).join('');
+    sockDiv.innerHTML = `
+      <div class="flex" style="gap:6px">
+        <select id="sockSlot">${eqOptions}</select>
+        <select id="sockGem">${gemOptions}</select>
+        <button id="sockBtn">Socket</button>
+      </div>
+    `;
+    sockDiv.querySelector('#sockBtn').onclick = ()=>{
+      const slot = sockDiv.querySelector('#sockSlot').value;
+      const gemId = sockDiv.querySelector('#sockGem').value;
+      socketGem(game, slot, gemId);
+      renderCrafting(game); // refresh after socket
+    };
+  }
+
+  // Patch renderInv to also refresh crafting UI
+  const oldRenderInv = Game.prototype.renderInv;
+  Game.prototype.renderInv = function(){
+    oldRenderInv.call(this);
+    renderCrafting(this);
+  };
+})();
+</script>
+<script>
+/* =========================================================
+   RPG ADDON: UX polish (click-to-move, mobile D-pad, audio,
+   pause/settings, tooltips, bigger font, colorblind palette,
+   IndexedDB saves + autosave).
+   Paste AFTER your other scripts, before </body>.
+   ========================================================= */
+
+/* =========================
+   0) Small helpers & styles
+   ========================= */
+(function(){
+  const style = document.createElement('style');
+  style.textContent = `
+    .ux-tip{position:fixed;z-index:50;background:#0b1020;border:1px solid rgba(255,255,255,.12);padding:8px 10px;border-radius:10px;font-size:12px;color:#e6e9ef;pointer-events:none;display:none;max-width:260px}
+    .dpad{position:absolute;left:14px;bottom:14px;display:none;flex-direction:column;gap:6px;z-index:20}
+    .drow{display:flex;gap:6px;justify-content:center}
+    .dpad button{width:48px;height:48px;border-radius:10px;background:#11162a;border:1px solid rgba(255,255,255,.12);color:#e6e9ef;font-weight:700}
+    .dpad .sprint{width:102px}
+    .pause-mask{position:absolute;inset:0;background:rgba(6,8,16,.78);display:none;align-items:center;justify-content:center;z-index:40;backdrop-filter:blur(2px)}
+    .pause-card{width:min(520px,92vw);background:#171a2b;border-radius:16px;padding:14px;box-shadow:0 10px 30px rgba(0,0,0,.5),inset 0 0 0 1px rgba(255,255,255,.06)}
+    .pause-card h3{margin:0 0 8px}
+    .pause-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+    .pause-card label{font-size:13px;display:flex;align-items:center;gap:6px}
+    .bigfont{font-size:110%}
+  `;
+  document.head.appendChild(style);
+})();
+
+/* =========================
+   1) Colorblind palette toggle
+   ========================= */
+const ORIGINAL_TILE_COL = Object.assign({}, window.TILE_COL);
+const CB_TILE_COL = {
+  [TILE.WATER]:    '#2C7FB8',
+  [TILE.SAND]:     '#FDAE61',
+  [TILE.GRASS]:    '#1A9850',
+  [TILE.FOREST]:   '#006837',
+  [TILE.HILL]:     '#A6D96A',
+  [TILE.MOUNTAIN]: '#969696',
+  [TILE.TOWN]:     '#313695',
+  [TILE.CHEST]:    '#B35806',
+};
+function applyPalette(colorblind){
+  const src = colorblind ? CB_TILE_COL : ORIGINAL_TILE_COL;
+  for(const k of Object.keys(TILE_COL)) TILE_COL[k] = src[k];
+}
+
+/* =========================
+   2) WebAudio: simple SFX
+   ========================= */
+const SND = (function(){
+  let ctx = null, enabled = true, vol = 0.3;
+  function ensure(){ if(!ctx) ctx = new (window.AudioContext || window.webkitAudioContext)(); }
+  function tone(freq=440, dur=0.08, type='sine', gain=vol){
+    if(!enabled) return;
+    ensure();
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = type; o.frequency.value = freq;
+    g.gain.value = gain;
+    o.connect(g); g.connect(ctx.destination);
+    o.start();
+    // quick ADSR
+    const now = ctx.currentTime;
+    g.gain.setValueAtTime(0, now);
+    g.gain.linearRampToValueAtTime(gain, now + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    o.stop(now + dur + 0.02);
+  }
+  const map = {
+    hitP: ()=> tone(520, 0.08, 'square'),
+    hitE: ()=> tone(240, 0.08, 'square'),
+    crit: ()=> { tone(880,0.07,'sawtooth'); setTimeout(()=>tone(660,0.08,'sawtooth'),60); },
+    chest:()=> tone(740,0.12,'triangle'),
+    level:()=> { tone(660,0.12,'triangle'); setTimeout(()=>tone(990,0.14,'triangle'),110); },
+    ui:   ()=> tone(420,0.06,'sine'),
+    pause:()=> tone(300,0.08,'sine'),
+    resume:()=> tone(600,0.08,'sine')
+  };
+  return {
+    ensure, play:(name)=> (map[name]||(()=>{}))(),
+    setEnabled:(b)=> enabled=b, setVolume:(v)=> vol = v
+  };
+})();
+// Unlock audio on first interaction
+window.addEventListener('pointerdown', ()=>SND.ensure(), { once:true });
+window.addEventListener('keydown', ()=>SND.ensure(), { once:true });
+
+/* =========================
+   3) Click-to-move (A* lite) + touch D-pad
+   ========================= */
+(function(){
+  const game = window.game;
+  if(!game) return;
+
+  // Pathfinding (4-dir, cheap A*)
+  function findPath(g, tx, ty){
+    const W=g.world.w,H=g.world.h, pass=(x,y)=> g.world.inb(x,y) && g.world.passable(g.world.get(x,y));
+    const sx=g.player.x, sy=g.player.y;
+    if(sx===tx && sy===ty) return [];
+    const k=(x,y)=>x+','+y;
+    const open=[{x:sx,y:sy,g:0,f:0}];
+    const came=new Map(), gScore=new Map(), fScore=new Map(), seen=new Set();
+    const h=(x,y)=> Math.abs(x-tx)+Math.abs(y-ty);
+    gScore.set(k(sx,sy),0); fScore.set(k(sx,sy),h(sx,sy));
+    while(open.length){
+      open.sort((a,b)=>a.f-b.f);
+      const cur=open.shift(); const ck=k(cur.x,cur.y);
+      if(cur.x===tx && cur.y===ty){
+        const path=[]; let key=ck;
+        while(came.has(key)){ const [px,py]=came.get(key).split(',').map(Number); const [cx,cy]=key.split(',').map(Number); path.push([cx,cy]); key=px+','+py; }
+        path.reverse();
+        // drop starting tile
+        while(path.length && path[0][0]===sx && path[0][1]===sy) path.shift();
+        return path;
+      }
+      seen.add(ck);
+      const N=[[1,0],[-1,0],[0,1],[0,-1]];
+      for(const [dx,dy] of N){
+        const nx=cur.x+dx, ny=cur.y+dy;
+        if(nx<0||ny<0||nx>=W||ny>=H) continue;
+        if(!pass(nx,ny)) continue;
+        const nk=k(nx,ny);
+        if(seen.has(nk)) continue;
+        const tentative = (gScore.get(ck)||Infinity)+1;
+        if(tentative < (gScore.get(nk)||Infinity)){
+          came.set(nk, ck);
+          gScore.set(nk, tentative);
+          const ff = tentative + h(nx,ny);
+          fScore.set(nk, ff);
+          if(!open.find(n=>n.x===nx&&n.y===ny)) open.push({x:nx,y:ny,g:tentative,f:ff});
+        }
+      }
+      if(seen.size>6000) break; // safety
+    }
+    return null;
+  }
+
+  // Canvas click -> set path
+  const canvas = document.getElementById('game');
+  canvas.addEventListener('click', (e)=>{
+    if(game.combat) return;
+    const rect = canvas.getBoundingClientRect();
+    const cx = Math.floor((e.clientX-rect.left) / (rect.width/canvas.width));
+    const cy = Math.floor((e.clientY-rect.top) / (rect.height/canvas.height));
+    const tx = Math.floor(cx/game.tileSize) + game.camX|0;
+    const ty = Math.floor(cy/game.tileSize) + game.camY|0;
+    const path = findPath(game, tx, ty);
+    if(path && path.length){ game._clickPath = path; SND.play('ui'); }
+  });
+
+  // Cancel click path on manual movement keys
+  const originalUpdate = Game.prototype.update;
+  Game.prototype.update = function(dt){
+    const hasKeyMove = this.keys['arrowleft']||this.keys['a']||this.keys['arrowright']||this.keys['d']||this.keys['arrowup']||this.keys['w']||this.keys['arrowdown']||this.keys['s'];
+    if(hasKeyMove) this._clickPath = null;
+    // Step along path if exists
+    this.moveTimer = (this.moveTimer||0) - dt;
+    if(this._clickPath && this.moveTimer<=0 && !this.combat){
+      const [nx,ny] = this._clickPath[0] || [];
+      if(nx!=null){
+        const dx=Math.sign(nx-this.player.x), dy=Math.sign(ny-this.player.y);
+        if(dx||dy){ this.tryMove(dx,dy); }
+        // if reached node, pop
+        if(this.player.x===nx && this.player.y===ny) this._clickPath.shift();
+      } else {
+        this._clickPath = null;
+      }
+    }
+    return originalUpdate.call(this, dt);
+  };
+
+  // Mobile D-pad (shows on coarse pointer devices)
+  function isMobile(){ return window.matchMedia && matchMedia('(pointer: coarse)').matches; }
+  const board = document.getElementById('board');
+  const dpad = document.createElement('div');
+  dpad.className = 'dpad';
+  dpad.innerHTML = `
+    <div class="drow"><button data-dir="up">▲</button></div>
+    <div class="drow"><button data-dir="left">◀</button><button data-dir="down">▼</button><button data-dir="right">▶</button></div>
+    <div class="drow"><button class="sprint" data-dir="sprint">Sprint</button></div>
+  `;
+  board.appendChild(dpad);
+  if(isMobile()) dpad.style.display = 'flex';
+  const press = (dir, on)=> {
+    const k = {up:'arrowup',down:'arrowdown',left:'arrowleft',right:'arrowright'}[dir];
+    if(dir==='sprint'){ game.keys['shift'] = on; return; }
+    if(on) game.keys[k]=true; else game.keys[k]=false;
+  };
+  let active = null;
+  dpad.addEventListener('pointerdown', (e)=>{
+    const b=e.target.closest('button'); if(!b) return;
+    active = b.getAttribute('data-dir'); press(active,true);
+  });
+  window.addEventListener('pointerup', ()=>{ if(active){ press(active,false); active=null; } });
+})();
+
+/* =========================
+   4) Pause menu + Settings
+   ========================= */
+(function(){
+  const game = window.game;
+  if(!game) return;
+
+  const mask = document.createElement('div');
+  mask.className = 'pause-mask';
+  mask.innerHTML = `
+    <div class="pause-card">
+      <div class="flex" style="justify-content:space-between;align-items:center">
+        <h3>Paused</h3>
+        <div style="font-size:12px;color:#9aa3b2">Esc to toggle</div>
+      </div>
+      <div class="pause-grid">
+        <div>
+          <button id="uxResume" style="width:100%;margin-bottom:8px">Resume</button>
+          <button id="uxSave" class="btn-accent" style="width:100%;margin-bottom:8px">Save</button>
+          <button id="uxQuit" style="width:100%">Quit to Overworld</button>
+        </div>
+        <div>
+          <div style="font-weight:700;margin-bottom:6px">Settings</div>
+          <label><input type="checkbox" id="uxBigFont"> Bigger font</label>
+          <label><input type="checkbox" id="uxColorblind"> Colorblind-safe palette</label>
+          <label><input type="checkbox" id="uxMute"> Mute audio</label>
+          <label>Volume <input type="range" id="uxVol" min="0" max="1" step="0.05" value="0.3" style="width:120px"></label>
+        </div>
+      </div>
+    </div>
+  `;
+  document.getElementById('board').appendChild(mask);
+
+  function cfgLoad(){
+    try { return JSON.parse(localStorage.getItem('rpg:cfg')||'{}'); } catch{ return {}; }
+  }
+  function cfgSave(c){ localStorage.setItem('rpg:cfg', JSON.stringify(c)); }
+  const cfg = Object.assign({ bigFont:false, colorblind:false, mute:false, vol:0.3 }, cfgLoad());
+
+  // apply settings
+  function applyCfg(){
+    document.body.classList.toggle('bigfont', !!cfg.bigFont);
+    applyPalette(!!cfg.colorblind);
+    SND.setEnabled(!cfg.mute);
+    SND.setVolume(cfg.vol);
+    // re-render tiles with new palette
+    if(game && game.render) game.render();
+  }
+  applyCfg();
+
+  // UI wire-up
+  const bigFont = mask.querySelector('#uxBigFont');
+  const cbMode  = mask.querySelector('#uxColorblind');
+  const mute    = mask.querySelector('#uxMute');
+  const vol     = mask.querySelector('#uxVol');
+  bigFont.checked = !!cfg.bigFont; cbMode.checked=!!cfg.colorblind; mute.checked=!!cfg.mute; vol.value=cfg.vol;
+
+  bigFont.onchange = ()=>{ cfg.bigFont=bigFont.checked; cfgSave(cfg); applyCfg(); };
+  cbMode.onchange  = ()=>{ cfg.colorblind=cbMode.checked; cfgSave(cfg); applyCfg(); };
+  mute.onchange    = ()=>{ cfg.mute=mute.checked; cfgSave(cfg); applyCfg(); };
+  vol.oninput      = ()=>{ cfg.vol=parseFloat(vol.value||'0.3'); cfgSave(cfg); applyCfg(); };
+
+  document.getElementById('uxResume').onclick = ()=> togglePause(false);
+  document.getElementById('uxSave').onclick = ()=> { game.save(); SND.play('ui'); };
+  document.getElementById('uxQuit').onclick = ()=>{
+    if(game._inDungeon) game.leaveDungeon();
+    togglePause(false);
+  };
+
+  function togglePause(force){
+    game._paused = (force!=null)? force : !game._paused;
+    mask.style.display = game._paused ? 'flex' : 'none';
+    SND.play(game._paused ? 'pause' : 'resume');
+  }
+
+  // Wrap update to respect pause
+  const _upd = Game.prototype.update;
+  Game.prototype.update = function(dt){
+    if(this._paused){ return; }
+    return _upd.call(this, dt);
+  };
+
+  window.addEventListener('keydown', (e)=>{
+    if(e.key==='Escape'){ togglePause(); e.preventDefault(); }
+  });
+})();
+
+/* =========================
+   5) Tooltips for items/gear
+   ========================= */
+(function(){
+  const game = window.game;
+  if(!game) return;
+
+  // Pretty stat line
+  function statLine(b){ if(!b) return ''; const bits=[]; if(b.atk) bits.push(`ATK +${b.atk}`); if(b.def) bits.push(`DEF +${b.def}`); if(b.spd) bits.push(`SPD +${b.spd}`); return bits.join(' · '); }
+
+  // Tooltip DOM
+  const tip = document.createElement('div'); tip.className = 'ux-tip'; document.body.appendChild(tip);
+  function showTip(html, x, y){ tip.innerHTML = html; tip.style.left = x+'px'; tip.style.top = y+'px'; tip.style.display='block'; }
+  function hideTip(){ tip.style.display='none'; }
+
+  // Wrap renderInv to annotate slots and attach listeners
+  const _rinv = Game.prototype.renderInv;
+  Game.prototype.renderInv = function(){
+    _rinv.call(this);
+    const invGrid = this.invEl;
+    const slots = Array.from(invGrid.querySelectorAll('.slot')).slice(0,18);
+    slots.forEach((el,i)=>{
+      el.dataset.idx = i;
+      el.onmouseenter = (ev)=>{
+        const it = this.player.inventory[i];
+        if(!it) return;
+        const html = it.type==='consumable'
+          ? `<b>${it.name}</b><div style="color:#9aa3b2">Consumable · Heals ${it.effect?.heal||'?'} HP</div>`
+          : `<b>${it.name}</b><div style="color:#9aa3b2">${it.type} · ${statLine(it.bonuses)}</div>${it.sockets!=null? `<div style="margin-top:4px">Sockets: ${it.sockets} · Gems: ${(it.gems||[]).map(g=>g.name).join(', ')||'—'}</div>`:''}`;
+        showTip(html, ev.clientX+8, ev.clientY-8);
+      };
+      el.onmousemove = (ev)=> { if(tip.style.display!=='none') { tip.style.left=(ev.clientX+8)+'px'; tip.style.top=(ev.clientY-8)+'px'; } };
+      el.onmouseleave = hideTip;
+    });
+    // Gear slots
+    document.querySelectorAll('.slot[data-slot]').forEach(el=>{
+      const slot = el.getAttribute('data-slot'); const it = this.player.equip[slot];
+      el.onmouseenter = (ev)=>{
+        if(!it){ showTip(`<b>${slot[0].toUpperCase()+slot.slice(1)}</b><div style="color:#9aa3b2">Empty</div>`, ev.clientX+8, ev.clientY-8); return; }
+        const html = `<b>${it.name}</b><div style="color:#9aa3b2">${it.type} · ${statLine(it.bonuses)}</div>${it.sockets!=null? `<div style="margin-top:4px">Sockets: ${it.sockets} · Gems: ${(it.gems||[]).map(g=>g.name).join(', ')||'—'}</div>`:''}`;
+        showTip(html, ev.clientX+8, ev.clientY-8);
+      };
+      el.onmousemove = (ev)=> { if(tip.style.display!=='none') { tip.style.left=(ev.clientX+8)+'px'; tip.style.top=(ev.clientY-8)+'px'; } };
+      el.onmouseleave = hideTip;
+    });
+  };
+})();
+
+/* =========================
+   6) Audio hooks (hit/crit/chest/level-up)
+   ========================= */
+(function(){
+  const game = window.game;
+  if(!game) return;
+
+  // Wrap damage to infer crits & play sounds
+  const _dmg = Game.prototype.damage;
+  Game.prototype.damage = function(from, to, opts){
+    // Estimate crit by comparing to baseline
+    const mult = (opts && opts.mult) || 1, flat = (opts && opts.flat) || 0, varr = (opts && opts.variance);
+    // Call original
+    const val = _dmg.call(this, from, to, opts);
+    // Heuristic crit: much larger than base
+    const base = Math.max(1, Math.round(from.atk*mult + flat) - to.def);
+    const crit = val >= Math.round(base*1.5);
+    // Who attacked?
+    const isPlayer = (from === this.player);
+    if(crit) SND.play('crit');
+    else SND.play(isPlayer? 'hitP' : 'hitE');
+    return val;
+  };
+
+  // Chest open sound
+  const _open = Game.prototype.openChest;
+  Game.prototype.openChest = function(x,y){ const r = _open.call(this, x, y); SND.play('chest'); return r; };
+
+  // Level-up sound (detect level change inside checkLevelUp)
+  const _lvl = Game.prototype.checkLevelUp;
+  Game.prototype.checkLevelUp = function(){ const before = this.player.level; const r=_lvl.call(this); if(this.player.level>before){ SND.play('level'); } return r; };
+})();
+
+/* =========================
+   7) IndexedDB Save system + autosave on zone change
+   ========================= */
+const SaveDB = (function(){
+  let dbp = null;
+  function open(){
+    if(dbp) return dbp;
+    dbp = new Promise((res,rej)=>{
+      const req = indexedDB.open('rpg', 1);
+      req.onupgradeneeded = ()=>{ const db=req.result; if(!db.objectStoreNames.contains('saves')) db.createObjectStore('saves'); };
+      req.onsuccess = ()=> res(req.result);
+      req.onerror = ()=> rej(req.error);
+    });
+    return dbp;
+  }
+  async function put(key, val){ const db=await open(); return new Promise((res,rej)=>{ const tx=db.transaction('saves','readwrite'); tx.objectStore('saves').put(val, key); tx.oncomplete=()=>res(); tx.onerror=()=>rej(tx.error); }); }
+  async function get(key){ const db=await open(); return new Promise((res,rej)=>{ const tx=db.transaction('saves','readonly'); const r=tx.objectStore('saves').get(key); r.onsuccess=()=>res(r.result||null); r.onerror=()=>rej(r.error); }); }
+  return { put, get };
+})();
+
+(function(){
+  const game = window.game;
+  if(!game) return;
+
+  // Wrap save/load to use IndexedDB (fallback still OK via Export)
+  const _save = Game.prototype.save;
+  Game.prototype.save = async function(){
+    // Build data (mirror your existing shape)
+    const data = {
+      world: this.world.toJSON(),
+      player: this.player,
+      entities: this.entities.map(e=>({ kind:e.kind,x:e.x,y:e.y,hp:e.hp,hpMax:e.hpMax,atk:e.atk,def:e.def,spd:e.spd,color:e.color,effects:e.effects||[] })),
+      zone: this.zone,
+      opened: Array.from(this.opened||[]),
+      meta: { ts: Date.now() }
+    };
+    try { await SaveDB.put('slot1', data); this.addLog('Saved (IndexedDB).'); }
+    catch{ _save.call(this); } // fallback to localStorage
+  };
+
+  const _load = Game.prototype.load;
+  Game.prototype.load = async function(){
+    try {
+      const j = await SaveDB.get('slot1');
+      if(!j) { this.addLog('<span class="bad">No DB save found.</span>'); return; }
+      this.world = World.fromJSON(j.world);
+      this.player = Object.assign(new Player(0,0), j.player);
+      this.entities = j.entities.map(x=>{ const def=(ENEMY_DEFS.find(d=>d.kind===x.kind)||{base:{}}); const e=new Enemy(x.x,x.y,def); Object.assign(e,x); return e; });
+      this.zone = j.zone; this.opened = new Set(j.opened||[]);
+      this.applyGear(); this.renderInv(); this.renderTalents?.(); this.renderQuests(); this.addLog('Loaded (IndexedDB).');
+    } catch {
+      _load.call(this);
+    }
+  };
+
+  // Autosave on zone change (x>>5,y>>5 bucket)
+  function zoneStr(g){ return (g.player.x>>5)+','+(g.player.y>>5); }
+  let lastZone = zoneStr(game), saveTO=null;
+  const _tryMove = Game.prototype.tryMove;
+  Game.prototype.tryMove = function(dx,dy){
+    const before = zoneStr(this);
+    const px=this.player.x, py=this.player.y;
+    const r = _tryMove.call(this, dx, dy);
+    if(this.player.x!==px || this.player.y!==py){
+      const after = zoneStr(this);
+      if(after!==before){
+        lastZone = after;
+        if(saveTO) clearTimeout(saveTO);
+        saveTO = setTimeout(()=>{ this.save(); }, 500); // debounce
+      }
+    }
+    return r;
+  };
+})();
+
+</script>
+<script>
+/* =====================================================
+   RPG ADDON: Shareable seeds + copy/paste save strings
+   Paste AFTER all other scripts, before </body>.
+   ===================================================== */
+
+// ---- Helpers (URL-safe base64) ----
+function b64encUTF8(str){
+  const bytes = new TextEncoder().encode(str);
+  let bin = ""; for (let i=0;i<bytes.length;i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+}
+function b64decUTF8(b64){
+  b64 = b64.replace(/-/g,'+').replace(/_/g,'/');
+  const bin = atob(b64); const bytes = new Uint8Array(bin.length);
+  for(let i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+function seedToCode(seed){ return (seed>>>0).toString(36).toUpperCase(); }
+function codeToSeed(code){
+  if(!code) return null;
+  code = String(code).trim();
+  // allow base36 or decimal
+  const n = /^[0-9A-Z]+$/i.test(code) ? parseInt(code,36) : parseInt(code,10);
+  return Number.isFinite(n) ? (n>>>0) : null;
+}
+
+// ---- World rebuild from seed (no stat reset) ----
+function rebuildWorldFromSeed(game, seed){
+  const W = new World(game.world.w, game.world.h);
+  W.seed = seed>>>0;
+  W.noise = makeNoise(W.seed);
+  W.populate();
+  game.world = W;
+  game.opened = new Set();            // clear opened chests for the new world
+  // place player somewhere safe (keep inventory/stats)
+  for(let tries=0; tries<500; tries++){
+    const x = Math.floor(Math.random()*(W.w-4))+2;
+    const y = Math.floor(Math.random()*(W.h-4))+2;
+    const t = W.get(x,y);
+    if (W.passable(t) && t!==TILE.TOWN){ game.player.x=x; game.player.y=y; break; }
+  }
+  game.populateEnemies();
+  game.addLog(`World rebuilt from seed <b>${seedToCode(seed)}</b>.`);
+  updateSeedLabel(game);
+  // put seed into URL (?seed=CODE)
+  try {
+    const url = new URL(location.href);
+    url.searchParams.set('seed', seedToCode(seed));
+    history.replaceState(null, '', url.toString());
+  } catch {}
+}
+
+// ---- Build/apply save payload used by export/import string ----
+function buildSavePayload(game){
+  return {
+    world: game.world.toJSON(),
+    player: game.player,
+    entities: game.entities.map(e=>({
+      kind:e.kind, x:e.x, y:e.y, hp:e.hp, hpMax:e.hpMax, atk:e.atk, def:e.def, spd:e.spd, color:e.color, effects:e.effects||[]
+    })),
+    zone: game.zone,
+    opened: Array.from(game.opened||[]),
+    meta: { ts: Date.now(), seed: game.world.seed>>>0, ver: 1 }
+  };
+}
+function applySavePayload(game, j){
+  game.world = World.fromJSON(j.world);
+  game.player = Object.assign(new Player(0,0), j.player);
+  game.entities = (j.entities||[]).map(x=>{
+    const def = (ENEMY_DEFS.find(d=>d.kind===x.kind) || { base:{} });
+    const e = new Enemy(x.x,x.y,def); Object.assign(e,x); return e;
+  });
+  game.zone = j.zone || 1;
+  game.opened = new Set(j.opened||[]);
+  game.applyGear(); game.renderInv(); game.renderQuests(); game.renderTalents?.();
+  game.addLog('Imported save string.');
+  updateSeedLabel(game);
+}
+
+// ---- UI injection into the System card ----
+(function(){
+  const game = window.game; if(!game) return;
+
+  // Buttons row = sibling container of the System card controls
+  const saveBtn = document.getElementById('btnSave');
+  const btnRow = saveBtn ? saveBtn.parentElement : null;
+  const sysCard = btnRow ? btnRow.closest('.card') : null;
+
+  if(!btnRow || !sysCard) return;
+
+  // Seed display row
+  const seedRow = document.createElement('div');
+  seedRow.style.cssText = 'font-size:12px;color:#9aa3b2;margin-top:6px';
+  seedRow.innerHTML = `World seed: <b id="seedCode"></b>`;
+  btnRow.parentElement.insertBefore(seedRow, document.getElementById('log'));
+
+  // Buttons (compact)
+  const btnSeedCopy  = document.createElement('button'); btnSeedCopy.textContent='Copy Seed';
+  const btnSeedLoad  = document.createElement('button'); btnSeedLoad.textContent='Load Seed';
+  const btnShareUrl  = document.createElement('button'); btnShareUrl.textContent='Share URL';
+  const btnExportStr = document.createElement('button'); btnExportStr.textContent='Export String';
+  const btnImportStr = document.createElement('button'); btnImportStr.textContent='Import String';
+
+  btnRow.appendChild(btnSeedCopy);
+  btnRow.appendChild(btnSeedLoad);
+  btnRow.appendChild(btnShareUrl);
+  btnRow.appendChild(btnExportStr);
+  btnRow.appendChild(btnImportStr);
+
+  // Handlers
+  btnSeedCopy.onclick = async ()=>{
+    const code = seedToCode(game.world.seed>>>0);
+    await navigator.clipboard?.writeText(code);
+    game.addLog(`Seed <b>${code}</b> copied.`);
+  };
+
+  btnSeedLoad.onclick = ()=>{
+    const code = prompt('Enter seed code (base36) or number:', seedToCode(game.world.seed>>>0));
+    const seed = codeToSeed(code);
+    if(seed==null) return;
+    rebuildWorldFromSeed(game, seed);
+  };
+
+  btnShareUrl.onclick = async ()=>{
+    const code = seedToCode(game.world.seed>>>0);
+    const url = `${location.origin}${location.pathname}?seed=${code}`;
+    await navigator.clipboard?.writeText(url);
+    game.addLog('Shareable URL copied.');
+  };
+
+  btnExportStr.onclick = async ()=>{
+    const payload = buildSavePayload(game);
+    const raw = JSON.stringify(payload);
+    const str = 'rpg:' + b64encUTF8(raw);
+    await navigator.clipboard?.writeText(str);
+    game.addLog('Save string copied to clipboard.');
+  };
+
+  btnImportStr.onclick = ()=>{
+    const str = prompt('Paste save string (starts with rpg: )');
+    if(!str) return;
+    const m = String(str).trim().replace(/^rpg:/i,'');
+    try{
+      const json = b64decUTF8(m);
+      const payload = JSON.parse(json);
+      applySavePayload(game, payload);
+    } catch {
+      game.addLog('<span class="bad">Invalid save string.</span>');
+    }
+  };
+
+  // Seed label updater
+  window.updateSeedLabel = function(g=game){
+    const el = document.getElementById('seedCode');
+    if(el) el.textContent = seedToCode(g.world.seed>>>0);
+  };
+
+  // Read seed from URL on first load
+  (function initFromURL(){
+    const param = new URLSearchParams(location.search).get('seed');
+    if(param){
+      const seed = codeToSeed(param);
+      if(seed!=null){ rebuildWorldFromSeed(game, seed); }
+    }
+    updateSeedLabel(game);
+  })();
+})();
+</script>
+<body>
+  <div class="wrap">
+    <div class="board" id="board">
+      <canvas id="game" width="960" height="600"></canvas>
+      <div class="modal" id="modal">
+        <div class="dialog">
+          <div class="flex">
+            <h3>Combat</h3>
+            <div style="font-size:12px;color:var(--muted)"><span id="turnInfo">Your turn</span></div>
+          </div>
+          <div class="combat-row">
+            <div>
+              <div class="flex"><strong>Player</strong><span id="pStats"></span></div>
+              <div class="bar"><i id="pBar" style="width:100%"></i></div>
+            </div>
+            <div>
+              <div class="flex"><strong>Enemy</strong><span id="eStats"></span></div>
+              <div class="bar"><i id="eBar" style="width:100%"></i></div>
+            </div>
+          </div>
+          <div class="buttons" style="margin-top:10px">
+            <button id="btnAttack" class="btn-accent">Attack</button>
+            <button id="btnSkill">Skills</button>
+            <button id="btnItem">Use Item</button>
+            <button id="btnFlee" class="btn-danger">Flee</button>
+          </div>
+          <div class="buttons" id="skillBar" style="display:none;margin-top:6px"></div>
+          <div class="log" id="combatLog" style="height:140px;margin-top:8px"></div>
+        </div>
+      </div>
+      <div class="tip" id="tip"></div>
+    </div>
+
+    <aside class="sidebar">
+      <div class="card">
+        <div class="row">
+          <div class="stat">HP<b id="hp">100/100</b></div>
+          <div class="stat">Lvl<b id="lvl">1</b></div>
+          <div class="stat">XP<b id="xp">0/20</b></div>
+          <div class="stat">Gold<b id="gold">0</b></div>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <div class="stat">ATK<b id="atk">5</b></div>
+          <div class="stat">DEF<b id="def">2</b></div>
+          <div class="stat">SPD<b id="spd">4</b></div>
+          <div class="stat">ZONE<b id="zone">0,0</b></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="flex">
+          <div class="title">Inventory</div>
+          <div class="buttons">
+            <button id="btnEquip">Auto-equip</button>
+            <button id="btnUsePotion">Heal</button>
+          </div>
+        </div>
+        <div class="inv" id="inv"></div>
+        <div class="equip">
+          <div class="slot" data-slot="weapon">Weapon</div>
+          <div class="slot" data-slot="armor">Armor</div>
+          <div class="slot" data-slot="ring">Ring</div>
+          <div class="slot" data-slot="trinket">Trinket</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="flex">
+          <div class="title">Talents</div>
+          <div style="font-size:12px;color:var(--muted)">Points: <b id="talentPts">0</b></div>
+        </div>
+        <div class="row" id="talents" style="margin-top:6px">
+          <button class="talent" data-tal="pyro">Pyromancy<br><span style="font-size:11px;color:var(--muted)">Unlock Fireball</span></button>
+          <button class="talent" data-tal="venom">Venom<br><span style="font-size:11px;color:var(--muted)">Unlock Toxic Dagger</span></button>
+          <button class="talent" data-tal="tactics">Tactics<br><span style="font-size:11px;color:var(--muted)">Unlock Stunning Blow</span></button>
+          <div></div>
+        </div>
+        <div style="font-size:12px;color:var(--muted);margin-top:6px">Gain 1 point every 2 levels. Talents are permanent.</div>
+      </div>
+
+      <div class="card">
+        <div class="flex">
+          <div class="title">Quests</div>
+          <div class="buttons">
+            <button id="btnNewQuest">New Quest</button>
+          </div>
+        </div>
+        <div id="quests" style="font-size:13px"></div>
+      </div>
+
+      <div class="card">
+        <div class="flex">
+          <div class="title">System</div>
+          <div class="buttons">
+            <button id="btnSave" class="btn-accent">Save</button>
+            <button id="btnLoad">Load</button>
+            <button id="btnExport">Export</button>
+            <button id="btnImport">Import</button>
+          </div>
+        </div>
+        <div class="log" id="log"></div>
+        <div class="footer">WASD/Arrows: Move · Shift: Sprint · E: Interact · I: Auto-equip · P: Potion</div>
+      </div>
+    </aside>
+  </div>
+
+  <script>
+  // ======= Utility =======
+  const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
+  const rnd = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
+  const chance = (n) => Math.random() < n;
+  function uid() { return Math.random().toString(36).slice(2, 10); }
+
+  // Simple 2D value noise for terrain
+  function makeNoise(seed = Math.random()*1e9) {
+    function rand(x, y) { const s = Math.sin((x*374761393 + y*668265263 + seed) % 2147483647) * 43758.5453; return s - Math.floor(s); }
+    return function(x, y) {
+      const xi = Math.floor(x), yi = Math.floor(y);
+      const xf = x - xi, yf = y - yi;
+      function lerp(a,b,t){return a+(b-a)*t}
+      const v00 = rand(xi, yi), v10 = rand(xi+1, yi), v01 = rand(xi, yi+1), v11 = rand(xi+1, yi+1);
+      const i1 = lerp(v00, v10, xf);
+      const i2 = lerp(v01, v11, xf);
+      return lerp(i1, i2, yf);
+    }
+  }
+
+  // ======= Core data =======
+  const TILE = { WATER:0, SAND:1, GRASS:2, FOREST:3, HILL:4, MOUNTAIN:5, TOWN:6, CHEST:7 };
+  const TILE_COL = {
+    [TILE.WATER]: '#102a4f',
+    [TILE.SAND]: '#a08b58',
+    [TILE.GRASS]: '#1f5030',
+    [TILE.FOREST]: '#173e27',
+    [TILE.HILL]: '#3f5237',
+    [TILE.MOUNTAIN]: '#565a62',
+    [TILE.TOWN]: '#6633aa',
+    [TILE.CHEST]: '#84642a',
+  };
+
+  const ITEM_TYPES = { CONSUMABLE:'consumable', WEAPON:'weapon', ARMOR:'armor', RING:'ring', TRINKET:'trinket' };
+
+  const ENEMY_DEFS = [
+    { kind:'Slime', base:{ hp:14, atk:3, def:1, spd:2, xp:6 }, color:'#74ff8b' },
+    { kind:'Wolf', base:{ hp:18, atk:5, def:2, spd:4, xp:10 }, color:'#e6ff6e' },
+    { kind:'Bandit', base:{ hp:22, atk:6, def:3, spd:3, xp:14 }, color:'#ffcd6e' },
+    { kind:'Golem', base:{ hp:30, atk:8, def:5, spd:2, xp:20 }, color:'#9ec7ff' },
+  ];
+
+  // terrain movement costs (tiles)
+  const MOVE_COST = {
+    [TILE.GRASS]: 1.0,
+    [TILE.SAND]: 1.5,
+    [TILE.FOREST]: 1.35,
+    [TILE.HILL]: 1.6,
+    [TILE.TOWN]: 1.0,
+    [TILE.CHEST]: 1.0,
+    [TILE.WATER]: Infinity,
+    [TILE.MOUNTAIN]: Infinity,
+  };
+
+  // ======= World =======
+  class World {
+    constructor(w=96, h=96) {
+      this.w = w; this.h = h; this.seed = Math.random()*1e9|0;
+      this.noise = makeNoise(this.seed);
+      this.tiles = new Uint8Array(w*h);
+      this.populate();
+    }
+    idx(x,y){return y*this.w+x}
+    inb(x,y){return x>=0 && y>=0 && x<this.w && y<this.h}
+    get(x,y){return this.tiles[this.idx(x,y)]}
+    set(x,y,v){this.tiles[this.idx(x,y)]=v}
+    populate(){
+      for(let y=0;y<this.h;y++){
+        for(let x=0;x<this.w;x++){
+          const n = this.noise(x/12, y/12);
+          let t = TILE.GRASS;
+          if(n < 0.25) t = TILE.WATER; else if(n < 0.33) t = TILE.SAND; else if(n < 0.55) t = TILE.GRASS; else if(n < 0.7) t = TILE.FOREST; else if(n < 0.85) t = TILE.HILL; else t = TILE.MOUNTAIN;
+          this.set(x,y,t);
+        }
+      }
+      // sprinkle towns and chests
+      for (let i=0;i<50;i++) { const x=rnd(0,this.w-1), y=rnd(0,this.h-1); if(this.get(x,y)>=TILE.GRASS && chance(0.5)) this.set(x,y, TILE.TOWN); }
+      for (let i=0;i<120;i++) { const x=rnd(0,this.w-1), y=rnd(0,this.h-1); if(this.get(x,y)>=TILE.SAND && this.get(x,y)<=TILE.HILL && chance(0.6)) this.set(x,y, TILE.CHEST); }
+    }
+    passable(t){ return t!==TILE.WATER && t!==TILE.MOUNTAIN; }
+    toJSON(){ return { w:this.w, h:this.h, seed:this.seed, tiles:Array.from(this.tiles) } }
+    static fromJSON(j){ const W=new World(j.w,j.h); W.seed=j.seed; W.noise=makeNoise(W.seed); W.tiles=Uint8Array.from(j.tiles); return W; }
+  }
+
+  // ======= Entities & Status =======
+  class Entity {
+    constructor(x,y){ this.id=uid(); this.x=x; this.y=y; this.hp=10; this.hpMax=10; this.atk=2; this.def=1; this.spd=2; this.gold=0; this.dead=false; this.effects=[]; }
+  }
+  class Player extends Entity {
+    constructor(x,y){ super(x,y); this.name='Hero'; this.hp=24; this.hpMax=24; this.atk=5; this.def=2; this.spd=4; this.level=1; this.xp=0; this.xpNext=20; this.inventory=[]; this.equip={ weapon:null, armor:null, ring:null, trinket:null }; this.quests=[]; this.talents={pyro:false,venom:false,tactics:false}; }
+  }
+  class Enemy extends Entity {
+    constructor(x,y,def){ super(x,y); this.kind=def.kind; Object.assign(this, def.base); this.hpMax=this.hp; this.color=def.color; }
+  }
+
+  // ======= Items =======
+  function makeItem(kind){
+    const id = uid();
+    if(kind==='Potion') return { id, name:'Potion', type:ITEM_TYPES.CONSUMABLE, effect:{ heal: rnd(10,16) }, qty:1 };
+    if(kind==='Hi-Potion') return { id, name:'Hi-Potion', type:ITEM_TYPES.CONSUMABLE, effect:{ heal: rnd(18,28) }, qty:1 };
+    if(kind==='Sword') return { id, name:'Iron Sword', type:ITEM_TYPES.WEAPON, bonuses:{ atk: rnd(2,4) } };
+    if(kind==='Axe') return { id, name:'Bronze Axe', type:ITEM_TYPES.WEAPON, bonuses:{ atk: rnd(3,5), spd:-1 } };
+    if(kind==='Armor') return { id, name:'Leather Armor', type:ITEM_TYPES.ARMOR, bonuses:{ def: rnd(2,4) } };
+    if(kind==='Ring') return { id, name:'Agility Ring', type:ITEM_TYPES.RING, bonuses:{ spd: rnd(1,2) } };
+    if(kind==='Trinket') return { id, name:'Lucky Charm', type:ITEM_TYPES.TRINKET, bonuses:{ atk:1, def:1 } };
+    return { id, name:'Junk', type:'junk' };
+  }
+
+  function lootTable(zone=1){
+    const pool = [];
+    pool.push(['Potion', 0.35]);
+    pool.push(['Hi-Potion', 0.12 + zone*0.01]);
+    pool.push(['Sword', 0.12 + zone*0.02]);
+    pool.push(['Armor', 0.12 + zone*0.02]);
+    pool.push(['Axe', 0.08 + zone*0.01]);
+    pool.push(['Ring', 0.08 + zone*0.01]);
+    pool.push(['Trinket', 0.07 + zone*0.005]);
+    const r = Math.random();
+    let acc=0; for (const [k,p] of pool){ acc+=p; if(r<acc) return makeItem(k); }
+    return makeItem('Potion');
+  }
+
+  // ======= Quests =======
+  function newQuest(zone=1){
+    const t = rnd(0,1);
+    if(t===0){
+      const target = ['Slime','Wolf','Bandit'][rnd(0,2)];
+      const need = rnd(3, 6 + zone);
+      return { id:uid(), desc:`Defeat ${need} ${target}${need>1?'s':''}.`, type:'kill', target, need, have:0, reward:{ xp: 10 + need*3, gold: rnd(5,10+zone*2) } };
+    } else {
+      const need = rnd(3, 6 + zone);
+      return { id:uid(), desc:`Open ${need} chests.`, type:'open', need, have:0, reward:{ xp: 8 + need*3, gold: rnd(6,12+zone*2) } };
+    }
+  }
+
+  // ======= Balance helpers =======
+  const DMG_VAR = 0.15; // +/-15% variance cap
+  function enemyScale(zone, lvl){ return (1 + 0.12*(zone-1)) * (1 + 0.07*(lvl-1)); }
+
+  // ======= Game =======
+  class Game {
+    constructor() {
+      this.canvas = document.getElementById('game');
+      this.ctx = this.canvas.getContext('2d');
+      this.tip = document.getElementById('tip');
+      this.viewW = this.canvas.width; this.viewH = this.canvas.height;
+      this.tileSize = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--tile')) || 18;
+      this.world = new World(120, 120);
+      this.player = this.spawnPlayer();
+      this.entities = []; // enemies
+      this.zone = 1;
+      this.time = 0;
+      this.keys = {};
+      this.logEl = document.getElementById('log');
+      this.invEl = document.getElementById('inv');
+      this.questsEl = document.getElementById('quests');
+      this.modal = document.getElementById('modal');
+      this.combatLog = document.getElementById('combatLog');
+      this.skillBar = document.getElementById('skillBar');
+      this.skillCds = { power:0, fire:0, poison:0, stun:0 };
+      this.bindUI();
+      this.populateEnemies();
+      this.populateChests();
+      this.addLog('Welcome! Explore, loot, and level up.');
+      this.loop();
+    }
+    spawnPlayer(){
+      for(let tries=0; tries<500; tries++){
+        const x=rnd(2,this.world.w-3), y=rnd(2,this.world.h-3);
+        const t=this.world.get(x,y);
+        if(this.world.passable(t) && t!==TILE.TOWN){ const p=new Player(x,y); p.inventory.push(makeItem('Potion')); p.inventory.push(makeItem('Sword')); return p; }
+      }
+      return new Player(8,8);
+    }
+    populateEnemies(){
+      this.entities.length = 0;
+      const count = 90;
+      for(let i=0;i<count;i++){
+        const x=rnd(0,this.world.w-1), y=rnd(0,this.world.h-1);
+        if(!this.world.passable(this.world.get(x,y))) continue;
+        const def = ENEMY_DEFS[rnd(0, Math.min(ENEMY_DEFS.length-1, 1 + Math.floor(this.player.level/3)) )];
+        const e = new Enemy(x,y,def);
+        // scale with level/zone approximation by region
+        const z = this.zoneFrom(x,y);
+        const scale = enemyScale(z, this.player.level);
+        e.hp = Math.round(e.hp * scale); e.hpMax=e.hp; e.atk = Math.round(e.atk * scale); e.def = Math.round(e.def * (1 + 0.03*(z-1)));
+        this.entities.push(e);
+      }
+    }
+    zoneFrom(x,y){ return 1 + ((x>>5)+(y>>5))>>1; }
+    populateChests(){ if(!this.opened) this.opened = new Set(); }
+    addLog(msg){ const p=document.createElement('p'); p.innerHTML=msg; this.logEl.prepend(p); }
+
+    bindUI(){
+      window.addEventListener('keydown', (e)=>{ this.keys[e.key.toLowerCase()] = true; if(['i','p','e'].includes(e.key.toLowerCase())) e.preventDefault(); });
+      window.addEventListener('keyup', (e)=>{ this.keys[e.key.toLowerCase()] = false; });
+
+      document.getElementById('btnEquip').onclick = ()=> this.autoEquip();
+      document.getElementById('btnUsePotion').onclick = ()=> this.usePotion();
+      document.getElementById('btnNewQuest').onclick = ()=> this.addQuest();
+      document.getElementById('btnSave').onclick = ()=> this.save();
+      document.getElementById('btnLoad').onclick = ()=> this.load();
+      document.getElementById('btnExport').onclick = ()=> this.export();
+      document.getElementById('btnImport').onclick = ()=> this.import();
+
+      // combat buttons
+      document.getElementById('btnAttack').onclick = ()=> this.combatAction('attack');
+      document.getElementById('btnSkill').onclick = ()=> { this.skillBar.style.display = this.skillBar.style.display==='none' ? 'flex' : 'none'; this.refreshSkillBar(); };
+      document.getElementById('btnItem').onclick = ()=> this.combatAction('item');
+      document.getElementById('btnFlee').onclick = ()=> this.combatAction('flee');
+
+      // talents
+      document.getElementById('talents').addEventListener('click', (e)=>{
+        const btn = e.target.closest('button.talent'); if(!btn) return; const key = btn.getAttribute('data-tal'); this.learnTalent(key);
+      });
+
+      // mouse tooltip over board
+      const board=document.getElementById('board');
+      board.addEventListener('mousemove', (e)=>{
+        const rect = this.canvas.getBoundingClientRect();
+        const cx = Math.floor((e.clientX-rect.left) / (rect.width/this.canvas.width));
+        const cy = Math.floor((e.clientY-rect.top) / (rect.height/this.canvas.height));
+        const wx = Math.floor(cx/this.tileSize) + this.camX|0;
+        const wy = Math.floor(cy/this.tileSize) + this.camY|0;
+        if(this.world.inb(wx,wy)){
+          const t = this.world.get(wx,wy);
+          const tileName = Object.entries(TILE).find(([k,v])=>v===t)?.[0] || 'Unknown';
+          const enemy = this.entities.find(en=>en.x===wx && en.y===wy);
+          this.tip.style.display='block';
+          this.tip.style.left = e.clientX+'px';
+          this.tip.style.top = e.clientY+'px';
+          this.tip.textContent = enemy? `${enemy.kind} HP ${enemy.hp}` : tileName;
+        } else { this.tip.style.display='none'; }
+      });
+      board.addEventListener('mouseleave', ()=>{ this.tip.style.display='none'; });
+    }
+
+    // ======= Talents =======
+    totalTalentPoints(){ return Math.floor((this.player.level-1)/2); }
+    spentTalentPoints(){ return Object.values(this.player.talents).filter(Boolean).length; }
+    availableTalentPoints(){ return this.totalTalentPoints() - this.spentTalentPoints(); }
+    learnTalent(key){ if(this.player.talents[key] || this.availableTalentPoints()<=0) return; this.player.talents[key]=true; this.addLog(`<b>Talent learned:</b> ${key}.`); this.renderTalents(); this.refreshSkillBar(); }
+    renderTalents(){
+      document.getElementById('talentPts').textContent = this.availableTalentPoints();
+      const cont = document.getElementById('talents');
+      for(const btn of cont.querySelectorAll('button.talent')){
+        const key = btn.getAttribute('data-tal');
+        const learned = !!this.player.talents[key];
+        btn.disabled = learned || this.availableTalentPoints()<=0;
+        btn.style.opacity = learned? 1: 0.9;
+        btn.style.borderColor = learned? 'rgba(110,231,255,.5)':'rgba(255,255,255,.08)';
+        btn.style.background = learned? 'linear-gradient(135deg,#1a2d4a,#13203a)':'#11162a';
+      }
+    }
+
+    addQuest(){ const q = newQuest(this.zone); this.player.quests.push(q); this.addLog(`<b>Quest:</b> ${q.desc}`); this.renderQuests(); }
+    completeQuest(q){ this.addLog(`<b>Quest complete:</b> ${q.desc} <span class="good">(+${q.reward.xp} XP, +${q.reward.gold}g)</span>`); this.player.xp += q.reward.xp; this.player.gold += q.reward.gold; this.player.quests = this.player.quests.filter(x=>x.id!==q.id); this.checkLevelUp(); this.renderQuests(); }
+    updateQuests(ev){ for(const q of this.player.quests){ if(q.type==='kill' && ev.type==='kill' && ev.kind===q.target){ q.have++; if(q.have>=q.need) this.completeQuest(q); } if(q.type==='open' && ev.type==='open'){ q.have++; if(q.have>=q.need) this.completeQuest(q); } } this.renderQuests(); }
+
+    renderQuests(){ this.questsEl.innerHTML = this.player.quests.map(q=>{ const p = clamp(Math.round((q.have/q.need)*100),0,100); return `<div style="margin:6px 0"><div>${q.desc}</div><div class="bar" style="height:8px;margin-top:4px"><i style="width:${p}%"></i></div></div>`; }).join('') || '<em>No active quests</em>'; }
+
+    autoEquip(){ const p = this.player; const score = it=> (it.bonuses?.atk||0) + (it.bonuses?.def||0) + (it.bonuses?.spd||0); for(const slot of ['weapon','armor','ring','trinket']){ const best = p.inventory.filter(i=>{ if(slot==='weapon' && i.type===ITEM_TYPES.WEAPON) return true; if(slot==='armor' && i.type===ITEM_TYPES.ARMOR) return true; if(slot==='ring' && i.type===ITEM_TYPES.RING) return true; if(slot==='trinket' && i.type===ITEM_TYPES.TRINKET) return true; return false; }).sort((a,b)=>score(b)-score(a))[0]; if(best) p.equip[slot]=best; } this.applyGear(); this.addLog('Auto-equipped best gear.'); this.renderInv(); }
+    applyGear(){ const base = { hpMax:24 + (this.player.level-1)*4, atk:5, def:2, spd:4 }; const gear = Object.values(this.player.equip).filter(Boolean); for(const g of gear){ for(const [k,v] of Object.entries(g.bonuses||{})){ base[k]=(base[k]||0)+v; } } this.player.hpMax = base.hpMax; this.player.atk = base.atk; this.player.def = base.def; this.player.spd = Math.max(1, base.spd); if(this.player.hp>this.player.hpMax) this.player.hp=this.player.hpMax; }
+
+    usePotion(){ const pot = this.player.inventory.find(i=>i.type===ITEM_TYPES.CONSUMABLE); if(!pot){ this.addLog('<span class="bad">No potions.</span>'); return; } const heal = pot.effect.heal; this.player.hp = clamp(this.player.hp + heal, 0, this.player.hpMax); if(--pot.qty<=0) this.player.inventory = this.player.inventory.filter(x=>x!==pot); this.addLog(`You drink a potion (+${heal} HP).`); this.renderInv(); }
+
+    checkLevelUp(){
+      while(this.player.xp >= this.player.xpNext){
+        this.player.xp -= this.player.xpNext; this.player.level++; this.player.xpNext = Math.round(this.player.xpNext*1.3 + 6);
+        this.player.hpMax += 4; this.player.hp = this.player.hpMax; this.player.atk += 1; if(this.player.level%2===0) this.player.def += 1;
+        this.addLog(`<b>Level up!</b> You are now level ${this.player.level}.`);
+        this.applyGear(); this.renderTalents();
+      }
+    }
+
+    save(){ const data = { world: this.world.toJSON(), player: this.player, entities: this.entities.map(e=>({kind:e.kind,x:e.x,y:e.y,hp:e.hp,hpMax:e.hpMax,atk:e.atk,def:e.def,spd:e.spd,color:e.color,effects:e.effects||[]})), zone:this.zone, opened: Array.from(this.opened||[]) }; localStorage.setItem('rpgsave', JSON.stringify(data)); this.addLog('Game saved.'); }
+    load(){ const raw = localStorage.getItem('rpgsave'); if(!raw){ this.addLog('<span class="bad">No save found.</span>'); return; } const j = JSON.parse(raw); this.world = World.fromJSON(j.world); this.player = Object.assign(new Player(0,0), j.player); this.entities = j.entities.map(x=>{ const def=ENEMY_DEFS.find(d=>d.kind===x.kind)||ENEMY_DEFS[0]; const e=new Enemy(x.x,x.y,def); Object.assign(e,x); return e; }); this.zone = j.zone; this.opened = new Set(j.opened||[]); this.applyGear(); this.renderInv(); this.renderQuests(); this.renderTalents(); this.addLog('Loaded save.'); }
+    export(){ const raw = localStorage.getItem('rpgsave'); if(!raw){ this.save(); } const data = localStorage.getItem('rpgsave'); const blob = new Blob([data], {type:'application/json'}); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'rpg-save.json'; a.click(); }
+    import(){ const inp = document.createElement('input'); inp.type='file'; inp.accept='.json,application/json'; inp.onchange = ()=>{ const file = inp.files[0]; const fr = new FileReader(); fr.onload = ()=>{ localStorage.setItem('rpgsave', fr.result); this.load(); }; fr.readAsText(file); }; inp.click(); }
+
+    openChest(x,y){ const key = `${x},${y}`; if(this.opened.has(key)) { this.addLog('Chest is empty.'); return; } this.opened.add(key); const item = lootTable(this.zone); if(item.type===ITEM_TYPES.CONSUMABLE){ const existing = this.player.inventory.find(i=>i.name===item.name && i.type===ITEM_TYPES.CONSUMABLE); if(existing) existing.qty += item.qty; else this.player.inventory.push(item); } else { this.player.inventory.push(item); } const gold = rnd(1, 6+this.zone*2); this.player.gold += gold; this.addLog(`You opened a chest and found <b>${item.name}</b> and ${gold}g.`); this.updateQuests({type:'open'}); this.renderInv(); }
+
+    renderInv(){ const inv = this.player.inventory; const slots = 18; const cells = []; for(let i=0;i<slots;i++){ const it = inv[i]; if(!it){ cells.push(`<div class=\"slot\"></div>`); continue; } const badge = it.qty? `<span class=\"qty\">${it.qty}</span>` : ''; cells.push(`<div class=\"slot\" title=\"${it.name}\">${iconForItem(it)} ${badge}</div>`); } this.invEl.innerHTML = cells.join(''); for(const el of document.querySelectorAll('.slot[data-slot]')){ const slot = el.getAttribute('data-slot'); const it = this.player.equip[slot]; el.innerHTML = it ? `${iconForItem(it)}<span class=\"qty\" style=\"right:8px\">${slot}</span>` : slot[0].toUpperCase()+slot.slice(1); }
+      document.getElementById('hp').textContent = `${this.player.hp}/${this.player.hpMax}`;
+      document.getElementById('lvl').textContent = this.player.level;
+      document.getElementById('xp').textContent = `${this.player.xp}/${this.player.xpNext}`;
+      document.getElementById('gold').textContent = this.player.gold;
+      document.getElementById('atk').textContent = this.player.atk;
+      document.getElementById('def').textContent = this.player.def;
+      document.getElementById('spd').textContent = this.player.spd;
+    }
+
+    loop(){ const step = (t)=>{ const dt = (t - this.time)/1000 || 0.016; this.time = t; this.update(dt); this.render(); requestAnimationFrame(step); }; requestAnimationFrame(step); }
+
+    tryMove(dx,dy){
+      const nx = clamp(this.player.x + dx, 0, this.world.w-1);
+      const ny = clamp(this.player.y + dy, 0, this.world.h-1);
+      const tile = this.world.get(nx,ny);
+      if(!this.world.passable(tile)) return;
+      this.player.x = nx; this.player.y = ny;
+      document.getElementById('zone').textContent = `${nx>>5},${ny>>5}`;
+      // interactions
+      if(tile===TILE.CHEST){ this.openChest(nx,ny); this.world.set(nx,ny, TILE.GRASS); }
+      if(tile===TILE.TOWN && chance(0.2)){
+        if(chance(0.5)) { this.addQuest(); } else { this.shop(); }
+      }
+      // movement timing with terrain + sprint
+      const baseSpeed = 6 + (this.player.spd-4)*0.5; // tiles/sec scaled by SPD
+      const sprint = (this.keys['shift']? 1.8 : 1.0);
+      const cost = MOVE_COST[tile] || 1.0;
+      this.moveTimer = cost / (baseSpeed * sprint);
+    }
+
+    shop(){ const pricePotion = 12; if(this.player.gold >= pricePotion){ const bought = Math.min(3, Math.floor(this.player.gold/pricePotion)); this.player.gold -= bought*pricePotion; const pot = this.player.inventory.find(i=>i.name==='Potion' && i.type===ITEM_TYPES.CONSUMABLE); if(pot) pot.qty += bought; else this.player.inventory.push({id:uid(),name:'Potion',type:ITEM_TYPES.CONSUMABLE,effect:{heal:14},qty:bought}); this.addLog(`Visited town and bought ${bought} Potion(s).`); this.renderInv(); } else { this.addLog('Visited town but lacked gold to buy anything.'); } }
+
+    update(dt){
+      // input
+      this.moveTimer = (this.moveTimer||0) - dt;
+      if(this.moveTimer<=0){
+        let dx=0,dy=0;
+        if(this.keys['arrowleft']||this.keys['a']) dx=-1;
+        else if(this.keys['arrowright']||this.keys['d']) dx=1;
+        else if(this.keys['arrowup']||this.keys['w']) dy=-1;
+        else if(this.keys['arrowdown']||this.keys['s']) dy=1;
+        if(dx||dy){ this.tryMove(dx,dy); }
+      }
+      if(this.keys['p']){ this.usePotion(); this.keys['p']=false; }
+      if(this.keys['i']){ this.autoEquip(); this.keys['i']=false; }
+      if(this.keys['e']){ this.interact(); this.keys['e']=false; }
+
+      // enemy AI
+      for(const e of this.entities){ if(e.dead) continue; this.enemyAI(e, dt); }
+
+      // update UI
+      this.renderInv(); this.renderTalents();
+    }
+
+    interact(){ const foe = this.entities.find(e=>!e.dead && e.x===this.player.x && e.y===this.player.y); if(foe){ this.startCombat(foe); return; } }
+
+    enemyAI(e, dt){ e._t = (e._t||0) - dt; if(e._t>0) return; e._t = 0.35 + Math.max(0, 0.9 - this.player.level*0.03); const dx = this.player.x - e.x; const dy = this.player.y - e.y; const dist = Math.abs(dx) + Math.abs(dy); if(dist<=3){ const mx = Math.sign(dx), my = Math.sign(dy); if(Math.abs(dx) > Math.abs(dy)) { this.stepEnemy(e, mx, 0); } else { this.stepEnemy(e, 0, my); } } else { const dirs=[[1,0],[-1,0],[0,1],[0,-1]]; const [sx,sy] = dirs[rnd(0,3)]; this.stepEnemy(e, sx, sy); } if(!this.combat && e.x===this.player.x && e.y===this.player.y) this.startCombat(e); }
+    stepEnemy(e, dx, dy){ const nx = clamp(e.x+dx,0,this.world.w-1); const ny = clamp(e.y+dy,0,this.world.h-1); if(this.world.passable(this.world.get(nx,ny))){ if(!this.entities.some(o=>o!==e && !o.dead && o.x===nx && o.y===ny)) { e.x=nx; e.y=ny; } } }
+
+    // ======= Combat & Status =======
+    startCombat(enemy){ this.combat = { enemy, turn: this.player.spd >= enemy.spd ? 'player' : 'enemy' }; this.modal.classList.add('show'); this.combatLog.innerHTML = ''; this.addCombatLog(`Encountered a ${enemy.kind}!`); this.updateCombatUI(); if(this.combat.turn==='enemy') this.enemyTurn(); else this.playerTurnStart(); }
+    addCombatLog(msg){ const p=document.createElement('p'); p.innerHTML=msg; this.combatLog.prepend(p); }
+    effectSummary(ent){ const map={poison:'PSN',burn:'BRN',stun:'STN'}; const s=(ent.effects||[]).map(e=>`${map[e.type]}${e.turns}`).join(' '); return s?` [${s}]`:''; }
+    updateCombatUI(){ const e=this.combat.enemy; document.getElementById('pStats').textContent = `HP ${this.player.hp}/${this.player.hpMax} ATK ${this.player.atk} DEF ${this.player.def}` + this.effectSummary(this.player); document.getElementById('eStats').textContent = `${e.kind} HP ${e.hp}/${e.hpMax}` + this.effectSummary(e); document.getElementById('pBar').style.width = `${Math.max(0,Math.round(100*this.player.hp/this.player.hpMax))}%`; document.getElementById('eBar').style.width = `${Math.max(0,Math.round(100*e.hp/e.hpMax))}%`; document.getElementById('turnInfo').textContent = this.combat.turn==='player' ? 'Your turn' : `${e.kind}'s turn`; this.refreshSkillBar(); }
+
+    damage(from, to, opts={}){
+      const mult = opts.mult||1; const flat = opts.flat||0; const varr = opts.variance ?? DMG_VAR; const canCrit = opts.canCrit!==false;
+      let base = Math.max(1, Math.round(from.atk*mult + flat) - to.def);
+      let dmg = Math.max(1, Math.round(base * (1 + (Math.random()*2-1)*clamp(varr,0,0.35))));
+      if(canCrit && chance(0.10)) dmg = Math.round(dmg*1.6);
+      to.hp = clamp(to.hp - dmg, 0, to.hpMax);
+      return dmg;
+    }
+
+    applyEffect(target, type, turns, power=0){ target.effects = target.effects||[]; const ex = target.effects.find(e=>e.type===type); if(ex){ ex.turns = Math.max(ex.turns, turns); ex.power = Math.max(ex.power||0, power); } else { target.effects.push({type,turns,power}); } this.updateCombatUI(); }
+
+    tickEffects(target, phase){ if(!target.effects||!target.effects.length) return; const name = (target===this.player)?'You':this.combat.enemy.kind; for(const eff of [...target.effects]){ if(eff.type==='burn' && phase==='start'){ const d=rnd(2,4)+(eff.power||0); target.hp = clamp(target.hp-d,0,target.hpMax); this.addCombatLog(`<span class="bad">${name} suffers ${d} burn.</span>`); eff.turns--; }
+        if(eff.type==='poison' && phase==='end'){ const d=rnd(3,5)+(eff.power||0); target.hp = clamp(target.hp-d,0,target.hpMax); this.addCombatLog(`<span class="bad">${name} takes ${d} poison.</span>`); eff.turns--; }
+        if(eff.type==='stun' && phase==='start'){ this.addCombatLog(`<b>${name} is stunned!</b>`); eff.turns--; target._skipAction = true; }
+      }
+      target.effects = target.effects.filter(e=>e.turns>0);
+      this.updateCombatUI();
+    }
+
+    // ===== Skills =====
+    refreshSkillBar(){
+      const btns=[];
+      const cd = this.skillCds;
+      // Always available Power Strike
+      btns.push(`<button ${cd.power>0?'disabled':''} data-skill=\"power\">Power Strike${cd.power>0?' ('+cd.power+')':''}</button>`);
+      if(this.player.talents.pyro) btns.push(`<button ${cd.fire>0?'disabled':''} data-skill=\"fire\">Fireball${cd.fire>0?' ('+cd.fire+')':''}</button>`);
+      if(this.player.talents.venom) btns.push(`<button ${cd.poison>0?'disabled':''} data-skill=\"poison\">Toxic Dagger${cd.poison>0?' ('+cd.poison+')':''}</button>`);
+      if(this.player.talents.tactics) btns.push(`<button ${cd.stun>0?'disabled':''} data-skill=\"stun\">Stunning Blow${cd.stun>0?' ('+cd.stun+')':''}</button>`);
+      this.skillBar.innerHTML = btns.join('');
+      this.skillBar.querySelectorAll('button').forEach(b=> b.onclick = ()=> this.useSkill(b.getAttribute('data-skill')) );
+    }
+
+    playerTurnStart(){ this.combat.turn='player'; this.tickEffects(this.player,'start'); if(this.player.hp<=0){ this.gameOver(); return; } if(this.player._skipAction){ this.player._skipAction=false; this.tickEffects(this.player,'end'); this.updateCombatUI(); setTimeout(()=>this.enemyTurn(), 380); return; } // cooldowns tick at start of player's turn
+      for(const k of Object.keys(this.skillCds)) this.skillCds[k]=Math.max(0,(this.skillCds[k]|0)-1);
+      this.updateCombatUI(); }
+
+    combatAction(kind){ if(!this.combat || this.combat.turn!=='player') return; const e=this.combat.enemy;
+      if(kind==='attack'){
+        const d = this.damage(this.player, e);
+        this.addCombatLog(`You hit for <b>${d}</b>.`);
+        if(e.hp<=0){ this.winCombat(); return; }
+        this.tickEffects(this.player,'end');
+        this.combat.turn='enemy'; this.updateCombatUI(); setTimeout(()=>this.enemyTurn(), 420);
+      }
+      else if(kind==='item'){
+        const pot = this.player.inventory.find(i=>i.type===ITEM_TYPES.CONSUMABLE);
+        if(pot){ const heal = pot.effect.heal; this.player.hp = clamp(this.player.hp+heal,0,this.player.hpMax); if(--pot.qty<=0) this.player.inventory=this.player.inventory.filter(x=>x!==pot); this.addCombatLog(`You used ${pot.name} (+${heal} HP).`); this.renderInv(); this.tickEffects(this.player,'end'); this.combat.turn='enemy'; this.updateCombatUI(); setTimeout(()=>this.enemyTurn(), 420); }
+        else { this.addCombatLog('<span class="bad">No consumables.</span>'); }
+      }
+      else if(kind==='flee'){
+        if(chance(0.55)){ this.addCombatLog('You fled successfully.'); this.endCombat(false); }
+        else { this.addCombatLog('Failed to flee.'); this.combat.turn='enemy'; this.updateCombatUI(); setTimeout(()=>this.enemyTurn(), 380); }
+      }
+    }
+
+    useSkill(key){ if(!this.combat || this.combat.turn!=='player') return; const e=this.combat.enemy; const cd=this.skillCds;
+      if(key==='power' && cd.power===0){ const dmg = this.damage(this.player, e, {mult:1.6, flat:rnd(2,5)}); this.addCombatLog(`You used <b>Power Strike</b> for <b>${dmg}</b>!`); cd.power=3; }
+      else if(key==='fire' && this.player.talents.pyro && cd.fire===0){ const dmg = this.damage(this.player, e, {mult:1.2, flat:rnd(1,4)}); this.addCombatLog(`You cast <b>Fireball</b> for <b>${dmg}</b>!`); this.applyEffect(e,'burn', 3 + (chance(0.25)?1:0), 1); cd.fire=4; }
+      else if(key==='poison' && this.player.talents.venom && cd.poison===0){ const dmg = this.damage(this.player, e, {mult:1.0, flat:rnd(0,2), variance:0.1}); this.addCombatLog(`You strike with <b>Toxic Dagger</b> for <b>${dmg}</b>.`); this.applyEffect(e,'poison', 4, 1); cd.poison=4; }
+      else if(key==='stun' && this.player.talents.tactics && cd.stun===0){ const dmg = this.damage(this.player, e, {mult:1.0, flat:rnd(1,3)}); const did = chance(0.5); this.addCombatLog(`You use <b>Stunning Blow</b> for <b>${dmg}</b>${did?' and <b>stun</b>':''}.`); if(did) this.applyEffect(e,'stun',1,0); cd.stun=5; }
+      else { return; }
+      if(e.hp<=0){ this.winCombat(); return; }
+      this.tickEffects(this.player,'end'); this.combat.turn='enemy'; this.updateCombatUI(); setTimeout(()=>this.enemyTurn(), 420);
+    }
+
+    enemyTurn(){ if(!this.combat) return; const e=this.combat.enemy; this.tickEffects(e,'start'); if(e.hp<=0){ this.winCombat(); return; }
+      if(e._skipAction){ e._skipAction=false; this.tickEffects(e,'end'); this.combat.turn='player'; this.updateCombatUI(); this.playerTurnStart(); return; }
+      if(chance(0.18)){ this.addCombatLog(`${e.kind} hesitates...`); }
+      else {
+        const d = this.damage(e, this.player);
+        this.addCombatLog(`<span class=\"bad\">${e.kind} hits you for ${d}.</span>`);
+        // small chance enemies inflict minor burn/poison at higher zones
+        const z=this.zoneFrom(e.x,e.y); if(z>=3){ if(chance(0.10)) this.applyEffect(this.player,'poison',2,0); if(chance(0.08)) this.applyEffect(this.player,'burn',2,0); }
+        if(this.player.hp<=0){ this.gameOver(); return; }
+      }
+      this.tickEffects(e,'end'); this.combat.turn='player'; this.updateCombatUI(); this.playerTurnStart();
+    }
+
+    winCombat(){ const e=this.combat.enemy; e.dead=true; const gold=rnd(3,7+this.zone*2); this.player.gold+=gold; const xp = ENEMY_DEFS.find(d=>d.kind===e.kind)?.base.xp || 6; this.player.xp += xp; this.checkLevelUp(); if(chance(0.65)) { const item = lootTable(this.zone); if(item.type===ITEM_TYPES.CONSUMABLE){ const ex=this.player.inventory.find(i=>i.name===item.name && i.type===ITEM_TYPES.CONSUMABLE); if(ex) ex.qty+=item.qty; else this.player.inventory.push(item); } else this.player.inventory.push(item); this.addLog(`Looted <b>${item.name}</b> (+${gold}g, +${xp}XP).`); } else { this.addLog(`Defeated ${e.kind} (+${gold}g, +${xp}XP).`); } this.updateQuests({type:'kill', kind:e.kind}); this.endCombat(true); }
+
+    endCombat(victory){ this.modal.classList.remove('show'); this.combat=null; this.skillBar.style.display='none'; this.renderInv(); }
+
+    gameOver(){ this.addCombatLog('<span class="bad">You are defeated...</span>'); setTimeout(()=>{ this.modal.classList.remove('show'); alert('Game Over. Loading last save if available.'); this.load(); if(this.player.hp<=0){ this.player.hp=this.player.hpMax; this.player.x=8; this.player.y=8; } this.renderInv(); }, 600); }
+
+    render(){ const ctx = this.ctx; const ts = this.tileSize; const tilesX = Math.floor(this.viewW / ts), tilesY = Math.floor(this.viewH / ts); this.camX = clamp(this.player.x - (tilesX>>1), 0, this.world.w - tilesX); this.camY = clamp(this.player.y - (tilesY>>1), 0, this.world.h - tilesY);
+      ctx.fillStyle = '#0b0f1b'; ctx.fillRect(0,0,this.viewW,this.viewH);
+      for(let y=0;y<tilesY;y++){
+        for(let x=0;x<tilesX;x++){
+          const wx = x + this.camX, wy = y + this.camY; if(!this.world.inb(wx,wy)) continue; const t = this.world.get(wx,wy); ctx.fillStyle = TILE_COL[t]; ctx.fillRect(x*ts, y*ts, ts, ts); if(t===TILE.FOREST){ ctx.fillStyle='#0a2618'; ctx.fillRect(x*ts+6,y*ts+6,6,6); } if(t===TILE.CHEST){ ctx.fillStyle='#c9a14d'; ctx.fillRect(x*ts+4,y*ts+5, ts-8, ts-10); ctx.fillStyle='#5a4319'; ctx.fillRect(x*ts+4,y*ts+9, ts-8, 3); } if(t===TILE.TOWN){ ctx.fillStyle='#b590ff'; ctx.fillRect(x*ts+5,y*ts+5, ts-10, ts-10); }
+        }
+      }
+      for(const e of this.entities){ if(e.dead) continue; const sx=(e.x-this.camX)*ts, sy=(e.y-this.camY)*ts; if(sx<-ts||sy<-ts||sx>this.viewW||sy>this.viewH) continue; ctx.fillStyle=e.color; ctx.beginPath(); ctx.arc(sx+ts/2, sy+ts/2, ts*0.35, 0, Math.PI*2); ctx.fill(); }
+      const px=(this.player.x-this.camX)*ts, py=(this.player.y-this.camY)*ts; ctx.fillStyle='#6ee7ff'; ctx.beginPath(); ctx.arc(px+ts/2, py+ts/2, ts*0.4, 0, Math.PI*2); ctx.fill(); ctx.fillStyle='#0b0f1b'; ctx.fillRect(px+ts*0.35, py+ts*0.25, 2, 8);
+    }
+  }
+
+  function iconForItem(it){ const sym = it.type===ITEM_TYPES.CONSUMABLE ? '✚' : it.type===ITEM_TYPES.WEAPON ? '⚔' : it.type===ITEM_TYPES.ARMOR ? '🛡' : it.type===ITEM_TYPES.RING ? '◈' : '✦'; return `<span style="font-size:16px">${sym}</span> <span style="font-size:12px">${it.name}</span>`; }
+
+  // init
+  const game = new Game();
+  game.renderTalents();
+  </script>
+</body>
+</html>
